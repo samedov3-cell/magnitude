@@ -122,7 +122,7 @@ function newId(): string {
 }
 
 /** The service's identity, which its project routes ask for; the app reads it from the service itself. */
-const serviceHeaders = async (): Promise<Record<string, string>> => {
+export const serviceHeaders = async (): Promise<Record<string, string>> => {
   const health = (await (await fetch('/health')).json()) as { readonly id?: string }
   return { 'content-type': 'application/json', 'x-magnitude-acn-id': health.id ?? '' }
 }

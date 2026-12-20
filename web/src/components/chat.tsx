@@ -61,6 +61,7 @@ import {
   stageChatFiles,
 } from "./chat/attachments"
 import { ComposerAlert, composerError } from "./chat/composer-alert"
+import { MicrophoneButton } from "./chat/microphone"
 import { ChatResponse } from "./chat/response"
 import { ChatRequestStatus } from "./chat/activity"
 import { ChatTitle } from "./chat/chat-title"
@@ -277,6 +278,21 @@ function ChatView({
       uploads: composerUploads.filter((item) => item.key !== target.key),
       submitted: null,
     })
+  }
+  // Dictated text joins what is already in the composer. The newest draft is read from the registry, not the
+  // render's `draft`, because the person could have typed while the speech was being recognized.
+  const appendDictated = (text: string) => {
+    const latest = registry.get(draftAtom)
+    const base = chatComposerText(latest, lastAssistant)
+    const joined = base.trim() === "" ? text : base + (base.endsWith(" ") || base.endsWith("\n") ? "" : " ") + text
+    const limited = joined.slice(0, MESSAGE_CHARS)
+    registry.set(draftAtom, {
+      ...latest,
+      text: limited,
+      uploads: chatComposerUploads(latest, lastAssistant),
+      submitted: null,
+    })
+    input.current?.focus()
   }
 
   // The one rule for what may be submitted, which the send button and Enter share: a chosen,
@@ -566,6 +582,7 @@ function ChatView({
               <div className="mt-3 flex items-end justify-between gap-2">
                 <div className="flex shrink-0 items-center">
                   <AddAttachmentMenu onFiles={(files) => void addFiles(files)} input={input} disabled={pending} />
+                  <MicrophoneButton disabled={pending} onText={appendDictated} notify={setNotice} />
                 </div>
                 <div className="flex min-w-0 items-center justify-end gap-2">
                   {loadingConversation ? (

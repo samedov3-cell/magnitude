@@ -87,6 +87,18 @@ export class Transcriber {
     return answer
   }
 
+  /**
+   * Starts the worker while nobody is talking yet, so the model is loaded by the time the first
+   * request arrives. Queued like `transcribe`, so it never competes with a real request. A start
+   * failure is swallowed here: `transcribe` reports it to the user.
+   */
+  warm(): Promise<void> {
+    const run = () => this.warmUp()
+    const warmed = this.queue.then(run, run)
+    this.queue = warmed.then(() => undefined, () => undefined)
+    return warmed
+  }
+
   close(): void {
     this.stop(new SpeechError("Speech worker was closed."))
   }
@@ -104,6 +116,18 @@ export class Transcriber {
       return await this.ask(child, file, hint)
     } finally {
       await rm(dir, { recursive: true, force: true })
+    }
+  }
+
+  private async warmUp(): Promise<void> {
+    try {
+      const command = await this.command()
+      if (command === undefined || command.length === 0) return
+      if (this.child !== undefined) return
+      await this.start(command)
+      this.armIdle()
+    } catch {
+      // The next transcribe will hit the same problem and tell the user about it.
     }
   }
 

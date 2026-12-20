@@ -40,4 +40,8 @@ export const installSpeechRoutes = (router: HttpLayerRouter.HttpRouter, remote: 
           onFailure: (error) => HttpServerResponse.unsafeJson({ error }, { status: 502 })
         })
     })))
+    yield* router.add("POST", "/speech/warm", guarded(() => {
+      void transcriber.warm()
+      return Effect.succeed(HttpServerResponse.empty({ status: 204 }))
+    }))
   })

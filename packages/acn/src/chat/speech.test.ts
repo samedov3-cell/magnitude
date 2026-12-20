@@ -100,6 +100,25 @@ describe("speech", () => {
     expect(await markerLines("start")).toBe(1)
   }, 10000)
 
+  it("starts one process for warm() followed by transcribe()", async () => {
+    const transcriber = worker()
+    await transcriber.warm()
+    expect(await markerLines("start")).toBe(1)
+    const answer = await transcriber.transcribe(new Uint8Array([1]))
+    expect(answer.text).toBe("привет мир")
+    expect(await markerLines("start")).toBe(1)
+  }, 10000)
+
+  it("does not fail when warm() has no command", async () => {
+    const empty = await mkdtemp(join(tmpdir(), "magnitude-speech-warm-"))
+    try {
+      await new Transcriber(() => readSpeechCommand(empty)).warm()
+      expect(await markerLines("start")).toBe(0)
+    } finally {
+      await rm(empty, { recursive: true, force: true })
+    }
+  }, 10000)
+
   it("rejects with a short SpeechError when the worker answers with an error", async () => {
     const error = await worker().transcribe(new Uint8Array([1]), "boom").then(
       () => undefined,
