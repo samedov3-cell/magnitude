@@ -23,7 +23,8 @@ const WORKER = [
   '  if (pathFile !== undefined) writeFileSync(pathFile, String(request.path))',
   '  if (hint === "boom") { process.stdout.write(JSON.stringify({ id, error: "boom" }) + "\\n"); return }',
   '  if (hint === "die") { process.exit(1); return }',
-  '  if (hint === "hang") return',
+  '  if (hint === "hang") { if (marker !== undefined) appendFileSync(marker, "hang\\n"); return }',
+  '  if (hint === "slow") { setTimeout(() => { process.stdout.write(JSON.stringify({ id, text: "медленно", language: "ru" }) + "\\n") }, 400); return }',
   '  const text = typeof hint === "string" && hint !== "" ? hint : "привет мир"',
   '  const draftTag = request.draft === true ? "[draft]" : ""',
   '  process.stdout.write(JSON.stringify({ id, text: draftTag + text, language: "ru" }) + "\\n")',
@@ -181,5 +182,47 @@ describe("speech", () => {
   it("does not include draft field when draft is not passed", async () => {
     const answer = await worker().transcribe(new Uint8Array([1]))
     expect(answer.text).toBe("привет мир")
+  }, 10000)
+
+  it("answers a draft sent after a slow final first", async () => {
+    const transcriber = worker()
+    const slow = transcriber.transcribe(new Uint8Array([1]), "slow")
+    const draft = transcriber.transcribe(new Uint8Array([2]), undefined, true)
+    expect((await draft).text).toBe("[draft]привет мир")
+    expect((await slow).text).toBe("медленно")
+  }, 10000)
+
+  it("rejects only the request whose timer expired", async () => {
+    const transcriber = worker({ timeoutMs: 200 })
+    const hung = transcriber.transcribe(new Uint8Array([1]), "hang").then(
+      () => undefined,
+      (reason: unknown) => reason
+    )
+    await waitFor(async () => (await markerLines("hang")) >= 1)
+    const answer = await transcriber.transcribe(new Uint8Array([2]))
+    expect(answer.text).toBe("привет мир")
+    expect(await hung).toBeInstanceOf(SpeechError)
+    expect(await markerLines("exit")).toBe(0)
+  }, 10000)
+
+  it("rejects every waiting request when the worker exits", async () => {
+    const transcriber = worker()
+    const first = transcriber.transcribe(new Uint8Array([1]), "hang").then(
+      () => undefined,
+      (reason: unknown) => reason
+    )
+    const second = transcriber.transcribe(new Uint8Array([2]), "hang").then(
+      () => undefined,
+      (reason: unknown) => reason
+    )
+    await waitFor(async () => (await markerLines("hang")) >= 2)
+    const killer = transcriber.transcribe(new Uint8Array([3]), "die").then(
+      () => undefined,
+      (reason: unknown) => reason
+    )
+    expect(await first).toBeInstanceOf(SpeechError)
+    expect(await second).toBeInstanceOf(SpeechError)
+    expect(await killer).toBeInstanceOf(SpeechError)
+    expect(await markerLines("exit")).toBe(1)
   }, 10000)
 })

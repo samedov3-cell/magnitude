@@ -48,18 +48,17 @@ type Ready = {
   readonly timer: ReturnType<typeof setTimeout>
 }
 
-
 /**
- * One speech worker process, kept warm between requests. Calls are queued, so concurrent
- * requests share the single process instead of starting several.
+ * One speech worker process, kept warm between requests. Concurrent requests share the single
+ * process; each request has its own timeout and is settled independently.
  */
 export class Transcriber {
   private readonly idleMs: number
   private readonly timeoutMs: number
-  private queue: Promise<unknown> = Promise.resolve()
   private child: ChildProcessWithoutNullStreams | undefined
   private lines: Interface | undefined
-  private waiting: Waiting | undefined
+  private starting: Promise<ChildProcessWithoutNullStreams> | undefined
+  private readonly waiting = new Map<number, Waiting>()
   private ready: Ready | undefined
   private idleTimer: ReturnType<typeof setTimeout> | undefined
   private nextId = 0
@@ -81,22 +80,15 @@ export class Transcriber {
   }
 
   transcribe(audio: Uint8Array, hint?: string, draft?: boolean): Promise<SpeechAnswer> {
-    const run = () => this.run(audio, hint, draft)
-    const answer = this.queue.then(run, run)
-    this.queue = answer.then(() => undefined, () => undefined)
-    return answer
+    return this.run(audio, hint, draft)
   }
 
   /**
    * Starts the worker while nobody is talking yet, so the model is loaded by the time the first
-   * request arrives. Queued like `transcribe`, so it never competes with a real request. A start
-   * failure is swallowed here: `transcribe` reports it to the user.
+   * request arrives. A start failure is swallowed here: `transcribe` reports it to the user.
    */
   warm(): Promise<void> {
-    const run = () => this.warmUp()
-    const warmed = this.queue.then(run, run)
-    this.queue = warmed.then(() => undefined, () => undefined)
-    return warmed
+    return this.warmUp()
   }
 
   close(): void {
@@ -112,7 +104,7 @@ export class Transcriber {
     try {
       const file = join(dir, "audio")
       await writeFile(file, audio)
-      const child = this.child ?? (await this.start(command))
+      const child = await this.ensureStarted(command)
       return await this.ask(child, file, hint, draft)
     } finally {
       await rm(dir, { recursive: true, force: true })
@@ -124,15 +116,29 @@ export class Transcriber {
       const command = await this.command()
       if (command === undefined || command.length === 0) return
       if (this.child !== undefined) return
-      await this.start(command)
+      await this.ensureStarted(command)
       this.armIdle()
     } catch {
       // The next transcribe will hit the same problem and tell the user about it.
     }
   }
 
+  private ensureStarted(command: readonly string[]): Promise<ChildProcessWithoutNullStreams> {
+    if (this.child !== undefined) return Promise.resolve(this.child)
+    if (this.starting !== undefined) return this.starting
+    const promise = this.start(command)
+    this.starting = promise
+    promise.catch(() => {
+      if (this.starting === promise) this.starting = undefined
+    })
+    return promise
+  }
+
   private start(command: readonly string[]): Promise<ChildProcessWithoutNullStreams> {
-    return new Promise<ChildProcessWithoutNullStreams>((resolve, reject) => {
+    const promise = new Promise<ChildProcessWithoutNullStreams>((resolve, reject) => {
+      const forget = () => {
+        if (this.starting === promise) this.starting = undefined
+      }
       const cwd = command[1] !== undefined && isAbsolute(command[1]) ? dirname(command[1]) : undefined
       const child = spawn(command[0] ?? "", command.slice(1), {
         stdio: ["pipe", "pipe", "ignore"],
@@ -146,15 +152,16 @@ export class Transcriber {
       lines.on("line", (line) => this.onLine(line))
       const onDown = () => {
         if (this.child !== child) return
-        if (this.child === child) this.child = undefined
+        this.child = undefined
         if (this.lines === lines) this.lines = undefined
+        forget()
         const ready = this.ready
         this.ready = undefined
         if (ready !== undefined) {
           clearTimeout(ready.timer)
           ready.reject(new SpeechError("Speech worker stopped before it was ready."))
         }
-        this.settleWaiting(new SpeechError("Speech worker stopped before it answered."))
+        this.settleAll(new SpeechError("Speech worker stopped before it answered."))
       }
       child.on("exit", onDown)
       child.on("error", onDown)
@@ -165,16 +172,18 @@ export class Transcriber {
       timer.unref()
       this.ready = { resolve: () => resolve(child), reject, timer }
     })
+    return promise
   }
 
   private ask(child: ChildProcessWithoutNullStreams, path: string, hint?: string, draft?: boolean): Promise<SpeechAnswer> {
     return new Promise<SpeechAnswer>((resolve, reject) => {
       const id = ++this.nextId
       const timer = setTimeout(() => {
-        this.stop(new SpeechError(`Speech worker did not answer within ${this.timeoutMs} ms.`))
+        this.settle(id, new SpeechError(`Speech worker did not answer within ${this.timeoutMs} ms.`))
       }, this.timeoutMs)
       timer.unref()
-      this.waiting = { id, resolve, reject, timer }
+      this.waiting.set(id, { id, resolve, reject, timer })
+      this.disarmIdle()
       const request: Record<string, unknown> = { id, path }
       if (hint !== undefined) request.hint = hint
       if (draft === true) request.draft = true
@@ -184,7 +193,6 @@ export class Transcriber {
         this.stop(new SpeechError("Speech worker could not be reached."))
         return
       }
-      this.armIdle()
     })
   }
 
@@ -206,30 +214,47 @@ export class Transcriber {
       }
       return
     }
-    const waiting = this.waiting
-    if (waiting === undefined || message.id !== waiting.id) return
+    const id = message.id
+    if (typeof id !== "number") return
+    const waiting = this.waiting.get(id)
+    if (waiting === undefined) return
     if (typeof message.error === "string") {
-      this.settleWaiting(new SpeechError(message.error))
+      this.settle(id, new SpeechError(message.error))
       return
     }
     if (typeof message.text !== "string") return
-    this.settleWaiting(undefined, {
+    this.settle(id, undefined, {
       text: message.text,
       language: typeof message.language === "string" ? message.language : null
     })
   }
 
-  private settleWaiting(error?: SpeechError, answer?: SpeechAnswer): void {
-    const waiting = this.waiting
-    this.waiting = undefined
+  private settle(id: number, error?: SpeechError, answer?: SpeechAnswer): void {
+    const waiting = this.waiting.get(id)
     if (waiting === undefined) return
+    this.waiting.delete(id)
     clearTimeout(waiting.timer)
     if (error !== undefined) waiting.reject(error)
     else if (answer !== undefined) waiting.resolve(answer)
+    this.armIdle()
+  }
+
+  private settleAll(error: SpeechError): void {
+    for (const id of [...this.waiting.keys()]) {
+      this.settle(id, error)
+    }
+  }
+
+  private disarmIdle(): void {
+    if (this.idleTimer !== undefined) {
+      clearTimeout(this.idleTimer)
+      this.idleTimer = undefined
+    }
   }
 
   private armIdle(): void {
-    if (this.idleTimer !== undefined) clearTimeout(this.idleTimer)
+    if (this.waiting.size > 0) return
+    this.disarmIdle()
     const timer = setTimeout(() => {
       this.idleTimer = undefined
       this.stop(new SpeechError("Speech worker was idle."))
@@ -239,10 +264,8 @@ export class Transcriber {
   }
 
   private stop(error: SpeechError): void {
-    if (this.idleTimer !== undefined) {
-      clearTimeout(this.idleTimer)
-      this.idleTimer = undefined
-    }
+    this.disarmIdle()
+    if (this.starting !== undefined) this.starting = undefined
     const ready = this.ready
     this.ready = undefined
     if (ready !== undefined) {
@@ -261,6 +284,7 @@ export class Transcriber {
       }, 250)
       killer.unref()
     }
-    this.settleWaiting(error)
+    this.settleAll(error)
+    this.disarmIdle()
   }
 }
