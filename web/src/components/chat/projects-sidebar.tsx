@@ -13,9 +13,12 @@ const PAGE = 30
 
 /** The sidebar's Projects section: a way to make a project, and one collapsible row per project, listing the chats that belong to it. */
 export function ProjectsSection({ navigate, onNavigate }: { navigate: (page: ApplicationPage) => void; onNavigate?: () => void }) {
+  const client = useAgentClient()
+  const listed = useAtomValue(client.Chat.ListChats({ offset: 0, limit: PAGE })).result
   const projects = useProjects()
   const select = useAtomSet(selectedChat)
   const [creating, setCreating] = useState(false)
+  if (!Result.isSuccess(listed)) return null
   return (
     <div className="shrink-0">
       <div className="flex items-center justify-between px-3 pb-1 pt-3">
@@ -27,16 +30,18 @@ export function ProjectsSection({ navigate, onNavigate }: { navigate: (page: App
       {projects.map((project) => (
         <ProjectRow key={project.id} project={project} navigate={navigate} onNavigate={onNavigate} />
       ))}
-      <NewProjectDialog
-        open={creating}
-        onOpenChange={setCreating}
-        onCreated={(project) => {
-          select(null)
-          startChatInProject(project.id)
-          navigate("chat")
-          onNavigate?.()
-        }}
-      />
+      {creating && (
+        <NewProjectDialog
+          open={true}
+          onOpenChange={setCreating}
+          onCreated={(project) => {
+            select(null)
+            startChatInProject(project.id)
+            navigate("chat")
+            onNavigate?.()
+          }}
+        />
+      )}
     </div>
   )
 }
