@@ -105,21 +105,40 @@ export function MicrophoneButton({
   }, [])
 
   const recognize = useCallback(async (audio: Blob, draft: boolean): Promise<string> => {
-    const response = await fetch(
-      serviceUrl('/speech?hint=' + encodeURIComponent(hintRef.current) + (draft ? '&draft=1' : '')),
-      {
-        method: 'POST',
-        headers: { ...(await serviceHeaders()), 'content-type': audio.type },
-        body: audio,
-      },
-    )
-    if (!response.ok) throw new Error('speech request failed')
-    const body = (await response.json().catch(() => ({}))) as { text?: string; language?: string }
-    // Only a final reading teaches the hint a better language; a draft's guess is not trusted.
-    if (!draft && typeof body.language === 'string' && body.language.length > 0) {
-      hintRef.current = body.language
+    if (draft) {
+      const response = await fetch(
+        serviceUrl('/speech?hint=' + encodeURIComponent(hintRef.current) + '&draft=1'),
+        { method: 'POST', headers: { ...(await serviceHeaders()), 'content-type': audio.type }, body: audio },
+      )
+      if (!response.ok) throw new Error('speech request failed')
+      const body = (await response.json().catch(() => ({}))) as { text?: string; language?: string }
+      return body.text ?? ''
     }
-    return body.text ?? ''
+    const started = await fetch(
+      serviceUrl('/speech?later=1&hint=' + encodeURIComponent(hintRef.current)),
+      { method: 'POST', headers: { ...(await serviceHeaders()), 'content-type': audio.type }, body: audio },
+    )
+    if (!started.ok) throw new Error('speech request failed')
+    const startedBody = (await started.json().catch(() => ({}))) as { id?: string }
+    if (typeof startedBody.id !== 'string') throw new Error('speech request failed')
+    const deadline = Date.now() + 60_000
+    for (;;) {
+      const response = await fetch(
+        serviceUrl('/speech/result?id=' + encodeURIComponent(startedBody.id)),
+        { headers: await serviceHeaders() },
+      )
+      if (response.status === 202) {
+        if (Date.now() >= deadline) throw new Error('speech request failed')
+        await new Promise((resolve) => setTimeout(resolve, 400))
+        continue
+      }
+      if (!response.ok) throw new Error('speech request failed')
+      const body = (await response.json().catch(() => ({}))) as { text?: string; language?: string }
+      if (typeof body.language === 'string' && body.language.length > 0) {
+        hintRef.current = body.language
+      }
+      return body.text ?? ''
+    }
   }, [])
 
   const stopRecording = useCallback(async () => {

@@ -25,13 +25,19 @@ export const installSpeechRoutes = (router: HttpLayerRouter.HttpRouter, remote: 
     yield* router.add("GET", "/speech", guarded(() =>
       Effect.map(Effect.promise(() => transcriber.available()), (available) => HttpServerResponse.unsafeJson({ available }))))
     yield* router.add("POST", "/speech", guarded((request) => Effect.gen(function* () {
-      const asked = new URL(request.url, "http://localhost").searchParams.get("hint")
+      const url = new URL(request.url, "http://localhost")
+      const asked = url.searchParams.get("hint")
       const hint = asked !== null && asked.trim() !== "" ? asked : undefined
-      const draftParam = new URL(request.url, "http://localhost").searchParams.get("draft")
+      const draftParam = url.searchParams.get("draft")
       const draft = draftParam === "1" ? true : undefined
+      const laterParam = url.searchParams.get("later")
       const buffer = yield* request.arrayBuffer
       if (buffer.byteLength === 0) return HttpServerResponse.empty({ status: 400 })
       if (buffer.byteLength > MAX_AUDIO_BYTES) return HttpServerResponse.empty({ status: 413 })
+      if (laterParam === "1") {
+        const id = transcriber.later(new Uint8Array(buffer), hint)
+        return HttpServerResponse.unsafeJson({ id }, { status: 202 })
+      }
       return yield* Effect.match(
         Effect.tryPromise({
           try: () => transcriber.transcribe(new Uint8Array(buffer), hint, draft),
@@ -46,4 +52,12 @@ export const installSpeechRoutes = (router: HttpLayerRouter.HttpRouter, remote: 
       void transcriber.warm()
       return Effect.succeed(HttpServerResponse.empty({ status: 204 }))
     }))
+    yield* router.add("GET", "/speech/result", guarded((request) => Effect.sync(() => {
+      const id = new URL(request.url, "http://localhost").searchParams.get("id")
+      const result = id === null ? undefined : transcriber.result(id)
+      if (result === undefined) return HttpServerResponse.empty({ status: 404 })
+      if (result.state === "pending") return HttpServerResponse.unsafeJson({ pending: true }, { status: 202 })
+      if (result.state === "failed") return HttpServerResponse.unsafeJson({ error: result.error }, { status: 502 })
+      return HttpServerResponse.unsafeJson({ text: result.answer.text, language: result.answer.language })
+    })))
   })

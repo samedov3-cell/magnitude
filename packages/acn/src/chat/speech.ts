@@ -35,6 +35,16 @@ export async function readSpeechCommand(dataDir: string): Promise<string[] | und
 
 export type SpeechAnswer = { readonly text: string; readonly language: string | null }
 
+export type SpeechResult =
+  | { readonly state: "pending" }
+  | { readonly state: "done"; readonly answer: SpeechAnswer }
+  | { readonly state: "failed"; readonly error: string }
+
+type Job = {
+  state: SpeechResult
+  readonly timer: ReturnType<typeof setTimeout>
+}
+
 type Waiting = {
   readonly id: number
   readonly resolve: (answer: SpeechAnswer) => void
@@ -59,6 +69,7 @@ export class Transcriber {
   private lines: Interface | undefined
   private starting: Promise<ChildProcessWithoutNullStreams> | undefined
   private readonly waiting = new Map<number, Waiting>()
+  private readonly jobs = new Map<string, Job>()
   private ready: Ready | undefined
   private idleTimer: ReturnType<typeof setTimeout> | undefined
   private nextId = 0
@@ -83,6 +94,30 @@ export class Transcriber {
     return this.run(audio, hint, draft)
   }
 
+  later(audio: Uint8Array, hint?: string): string {
+    const id = crypto.randomUUID()
+    const timer = setTimeout(() => {
+      this.jobs.delete(id)
+    }, 120_000)
+    timer.unref()
+    const job: Job = { state: { state: "pending" }, timer }
+    this.jobs.set(id, job)
+    void this.transcribe(audio, hint).then(
+      (answer) => { job.state = { state: "done", answer } },
+      (error: unknown) => { job.state = { state: "failed", error: error instanceof SpeechError ? error.message : "Speech recognition failed." } }
+    )
+    return id
+  }
+
+  result(id: string): SpeechResult | undefined {
+    const job = this.jobs.get(id)
+    if (job === undefined) return undefined
+    if (job.state.state === "pending") return { state: "pending" }
+    this.jobs.delete(id)
+    clearTimeout(job.timer)
+    return job.state
+  }
+
   /**
    * Starts the worker while nobody is talking yet, so the model is loaded by the time the first
    * request arrives. A start failure is swallowed here: `transcribe` reports it to the user.
@@ -93,6 +128,12 @@ export class Transcriber {
 
   close(): void {
     this.stop(new SpeechError("Speech worker was closed."))
+    this.clearJobs()
+  }
+
+  private clearJobs(): void {
+    for (const job of this.jobs.values()) clearTimeout(job.timer)
+    this.jobs.clear()
   }
 
   private async run(audio: Uint8Array, hint?: string, draft?: boolean): Promise<SpeechAnswer> {

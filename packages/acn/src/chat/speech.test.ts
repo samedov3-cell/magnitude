@@ -225,4 +225,34 @@ describe("speech", () => {
     expect(await killer).toBeInstanceOf(SpeechError)
     expect(await markerLines("exit")).toBe(1)
   }, 10000)
+
+  it("later returns an id immediately, result is pending then done then undefined", async () => {
+    const transcriber = worker()
+    const id = transcriber.later(new Uint8Array([1]))
+    expect(typeof id).toBe("string")
+    expect(id.length).toBeGreaterThan(0)
+    expect(transcriber.result(id)).toEqual({ state: "pending" })
+    let seen: ReturnType<Transcriber["result"]> | undefined
+    await waitFor(async () => {
+      const result = transcriber.result(id)
+      if (result === undefined || result.state === "pending") return false
+      seen = result
+      return true
+    })
+    expect(seen).toEqual({ state: "done", answer: { text: "привет мир", language: "ru" } })
+    expect(transcriber.result(id)).toBeUndefined()
+  }, 10000)
+
+  it("later reports a recognizer failure as failed", async () => {
+    const transcriber = worker()
+    const id = transcriber.later(new Uint8Array([1]), "boom")
+    let seen: ReturnType<Transcriber["result"]> | undefined
+    await waitFor(async () => {
+      const result = transcriber.result(id)
+      if (result === undefined || result.state === "pending") return false
+      seen = result
+      return true
+    })
+    expect(seen).toEqual({ state: "failed", error: "boom" })
+  }, 10000)
 })
