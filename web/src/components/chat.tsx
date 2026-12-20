@@ -64,7 +64,7 @@ import { ComposerAlert, composerError } from "./chat/composer-alert"
 import { ChatResponse } from "./chat/response"
 import { ChatRequestStatus } from "./chat/activity"
 import { ChatTitle } from "./chat/chat-title"
-import { assignChatToProject, takeNewChatProject, useProjectOfChat, useProjects } from "./chat/projects"
+import { assignChatToProject, clearNewChatProject, useNewChatProject, useProjectOfChat } from "./chat/projects"
 import { ModelPicker, type PickerModel } from "./chat/model-picker"
 import { chatModelsPending, useChatModels } from "./chat/served-models"
 import { ChatSkeleton, ChatTranscriptSkeleton, ModelPickerSkeleton } from "./chat/skeletons"
@@ -101,19 +101,10 @@ function ChatView({
   const client = useAgentClient()
   const registry = useContext(RegistryContext)
   const navigate = useNavigate()
-  const projects = useProjects()
-  const project = useProjectOfChat(id)
-  // A new chat keeps the project it was started in: the pending choice is taken once on mount, and an
-  // open chat's project follows it.
-  const draftProject = useRef(project ?? null)
-  useEffect(() => {
-    if (id === null) {
-      const pending = takeNewChatProject()
-      if (pending !== null) draftProject.current = projects.find((p) => p.id === pending) ?? null
-    } else {
-      draftProject.current = project
-    }
-  }, [id, project, projects])
+  // A new chat keeps the project it was started in: the pending choice is read from the store, so the
+  // header names the project as soon as the empty chat opens.
+  const draftChoice = useNewChatProject()
+  const project = useProjectOfChat(id) ?? (id === null ? draftChoice : null)
   const clearStart = useAtomSet(client.Chat.StartChat)
   const clearSend = useAtomSet(client.Chat.SendChatMessage)
   const clearRetry = useAtomSet(client.Chat.RetryChatResponse)
@@ -202,7 +193,6 @@ function ChatView({
     const nextSettings = { model: effectiveSettings.model }
     if (carryover && id !== null) {
       // The carried-over turn's chat belongs to this project, so the new draft keeps it.
-      draftProject.current = project
       void carryoverChatTurnToNewDraft(
         registry,
         nextSettings,
@@ -210,6 +200,7 @@ function ChatView({
         (chatId, attachmentId) => readStoredChatAttachment(registry, client, chatId, attachmentId),
       )
     } else {
+      clearNewChatProject()
       registry.set(chatUploadPreparations(null), [])
       setNewDraft({
         text: carryover?.asked.text ?? "",
@@ -354,7 +345,7 @@ function ChatView({
         registry.set(chatDraft(submitted.chatId), next)
         setNewDraft({ ...latest, text: "", uploads: [], submitted: null })
         if (registry.get(selectedChat) === id) select(submitted.chatId)
-        if (draftProject.current !== null) assignChatToProject(submitted.chatId, draftProject.current.id)
+        if (project !== null) assignChatToProject(submitted.chatId, project.id)
       }
       input.current?.focus()
     } catch {

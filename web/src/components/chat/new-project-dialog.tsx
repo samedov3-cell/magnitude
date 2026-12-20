@@ -8,7 +8,7 @@ import { FolderPicker, choosePath, useNativeOpenPath } from "../folder-picker"
 import { createProject, type Project } from "./projects"
 
 /** The folder's own name: the last segment of its path. */
-const folderName = (path: string) => path.split("/").filter(segment => segment.length > 0).pop() ?? path
+const folderName = (path: string) => path.split(/[\\/]/).filter(segment => segment.length > 0).pop() ?? path
 
 /** Names a project after the folder it lives in, when no name was typed. */
 export function NewProjectDialog({ open, onOpenChange, onCreated }: { open: boolean; onOpenChange: (open: boolean) => void; onCreated: (project: Project) => void }) {
@@ -18,14 +18,23 @@ export function NewProjectDialog({ open, onOpenChange, onCreated }: { open: bool
   const [browsing, setBrowsing] = useState(false)
   const chosen = Option.getOrElse(path, () => "")
   const ready = name.trim().length > 0 && Option.isSome(path)
+  const reset = () => {
+    setName("")
+    setPath(Option.none())
+    setBrowsing(false)
+  }
   const create = () => {
     if (!ready || Option.isNone(path)) return
     const project = createProject(name.trim(), path.value)
     onCreated(project)
     onOpenChange(false)
+    reset()
   }
   return <>
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={next => {
+      if (!next) reset()
+      onOpenChange(next)
+    }}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>New project</DialogTitle>
@@ -42,7 +51,10 @@ export function NewProjectDialog({ open, onOpenChange, onCreated }: { open: bool
           </div>
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+          <Button variant="outline" onClick={() => {
+            reset()
+            onOpenChange(false)
+          }}>Cancel</Button>
           <Button disabled={!ready} onClick={create}>Create project</Button>
         </DialogFooter>
       </DialogContent>

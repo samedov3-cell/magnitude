@@ -5,7 +5,7 @@ import { selectedChat, useAgentClient } from "@magnitudedev/client-common"
 import { CircleNotchIcon } from "@phosphor-icons/react"
 import { ChatRow } from "./chat-row"
 import { ProjectsSection } from "./projects-sidebar"
-import { projectOfChat, useProjects } from "./projects"
+import { useChatProjects, useProjects } from "./projects"
 import { ChatListSkeleton } from "./skeletons"
 
 const PAGE = 30
@@ -48,17 +48,13 @@ export function SidebarChats({ page, navigate, onNavigate, serviceState = "ready
 export function ChatList({ navigate, onNavigate }: { navigate: (page: ApplicationPage) => void; onNavigate?: () => void }) {
   const [pages, setPages] = useState(1)
   return (
-    <>
+    <div className="chat-scroll min-h-0 flex-1 overflow-y-auto">
       <ProjectsSection navigate={navigate} onNavigate={onNavigate} />
-      <div className="chat-list">
-        <div className="chat-list-row">
-          <span className="chat-list-title">Chats</span>
-        </div>
-        {Array.from({ length: pages }, (_, index) => (
-          <ChatListPage key={index} offset={index * PAGE} last={index === pages - 1} more={() => setPages(pages + 1)} navigate={navigate} onNavigate={onNavigate} />
-        ))}
-      </div>
-    </>
+      <div className="px-3 pb-1 pt-3 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Chats</div>
+      {Array.from({ length: pages }, (_, index) => (
+        <ChatListPage key={index} offset={index * PAGE} last={index === pages - 1} more={() => setPages(pages + 1)} navigate={navigate} onNavigate={onNavigate} />
+      ))}
+    </div>
   )
 }
 
@@ -73,6 +69,7 @@ function ChatListPage({ offset, last, more, navigate, onNavigate }: {
   const listed = useAtomValue(client.Chat.ListChats({ offset, limit: PAGE })).result
   const selected = useAtomValue(selectedChat)
   const projects = useProjects()
+  const chatProjects = useChatProjects()
   const select = useAtomSet(selectedChat)
   const end = useRef<HTMLDivElement>(null)
   const hasMore = Result.isSuccess(listed) && listed.value.hasMore
@@ -86,7 +83,7 @@ function ChatListPage({ offset, last, more, navigate, onNavigate }: {
   if (Result.isInitial(listed)) return offset === 0 ? <ChatListSkeleton /> : <ChatListSkeleton rows={2} />
   if (Result.isFailure(listed)) return offset === 0 ? <p className="chat-list-empty">Couldn’t load chats.</p> : null
   if (!Result.isSuccess(listed)) return null
-  const chats = listed.value.chats.filter((chat) => projectOfChat(chat.id) === null)
+  const chats = listed.value.chats.filter((chat) => chatProjects[chat.id] === undefined)
   if (offset === 0 && chats.length === 0 && projects.length === 0) return <p className="chat-list-empty">No chats yet.</p>
   return <>
     {chats.map((chat) => (

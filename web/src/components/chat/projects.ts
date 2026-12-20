@@ -176,14 +176,34 @@ export function useCollapsedProjects(): {
   return useMemo(() => ({ collapsed, toggle }), [collapsed, toggle])
 }
 
-let pendingNewChatProject: string | null = null
+let newChatProjectId: string | null = null
 
-export function startChatInProject(projectId: string): void {
-  pendingNewChatProject = projectId
+function getNewChatProjectId(): string | null {
+  return newChatProjectId
 }
 
-export function takeNewChatProject(): string | null {
-  const projectId = pendingNewChatProject
-  pendingNewChatProject = null
-  return projectId
+export function startChatInProject(projectId: string): void {
+  newChatProjectId = projectId
+  notify()
+}
+
+export function clearNewChatProject(): void {
+  newChatProjectId = null
+  notify()
+}
+
+export function useNewChatProject(): Project | null {
+  return useSyncExternalStore(
+    subscribe,
+    () => {
+      const projectId = getNewChatProjectId()
+      if (!projectId) return null
+      return getProjects().find(project => project.id === projectId) ?? null
+    },
+    () => null,
+  )
+}
+
+export function useChatProjects(): Readonly<Record<string, string>> {
+  return useSyncExternalStore(subscribe, getChatProjects, getChatProjects)
 }
