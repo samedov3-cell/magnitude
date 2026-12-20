@@ -30,8 +30,8 @@ export class DictationSession {
   private readonly deps: SessionDeps;
   private readonly detector: PauseDetector;
   private current: Segment;
-  private queue: Promise<void> = Promise.resolve();
-  private waiting = 0;
+  private quick: Promise<void> = Promise.resolve();
+  private slow: Promise<void> = Promise.resolve();
   private ended = false;
   private cancelled = false;
   private failed = false;
@@ -57,7 +57,7 @@ export class DictationSession {
       if (event.data && event.data.size > 0) parts.push(event.data);
     };
     recorder.onstop = () => resolveStopped();
-    recorder.start(500);
+    recorder.start(200);
     return { recorder, parts, shown: "", drafted: 0, finished: false, speech: false, stopped };
   }
 
@@ -76,8 +76,8 @@ export class DictationSession {
   private close(segment: Segment): void {
     segment.finished = true;
     segment.recorder.stop();
-    this.waiting += 1;
-    this.queue = this.queue
+    const blob = () => new Blob(segment.parts, { type: segment.recorder.mimeType });
+    this.quick = this.quick
       .then(async () => {
         await segment.stopped;
         if (this.cancelled) return;
@@ -87,22 +87,31 @@ export class DictationSession {
         }
         this.heard = true;
         try {
-          const text = (
-            await this.deps.recognize(
-              new Blob(segment.parts, { type: segment.recorder.mimeType }),
-              false,
-            )
-          ).trim();
-          if (!this.cancelled) this.deps.onDictated(segment.shown, text);
-        } catch {
-          if (!this.failed) {
-            this.failed = true;
-            this.deps.onFailure();
+          const text = (await this.deps.recognize(blob(), true)).trim();
+          if (this.cancelled) return;
+          if (text && text !== segment.shown) {
+            this.deps.onDictated(segment.shown, text);
+            segment.shown = text;
           }
+        } catch {
+          // ошибку быстрого текста молча пропускаем
         }
-      })
-      .finally(() => {
-        this.waiting -= 1;
+        // ставим тот же кусок в медленную очередь
+        this.slow = this.slow.then(async () => {
+          try {
+            const text = (await this.deps.recognize(blob(), false)).trim();
+            if (this.cancelled) return;
+            if (text && text !== segment.shown) {
+              this.deps.onDictated(segment.shown, text);
+              segment.shown = text;
+            }
+          } catch {
+            if (!this.failed && !segment.shown) {
+              this.failed = true;
+              this.deps.onFailure();
+            }
+          }
+        });
       });
   }
 
@@ -110,18 +119,15 @@ export class DictationSession {
     if (this.ended || this.cancelled) return;
     const segment = this.current;
     if (this.drafting) return;
-    if (this.waiting > 0) return;
     if (!this.detector.hasSpeech()) return;
     if (segment.parts.length === segment.drafted) return;
     this.drafting = segment;
     segment.drafted = segment.parts.length;
     try {
-      const text = (
-        await this.deps.recognize(
-          new Blob(segment.parts, { type: segment.recorder.mimeType }),
-          true,
-        )
-      ).trim();
+      // ждём, пока быстрая очередь покажет текст прошлого куска — порядок слов сохраняется
+      await this.quick;
+      if (this.cancelled) return;
+      const text = (await this.deps.recognize(blob(segment), true)).trim();
       if (segment.finished || this.cancelled) return;
       if (!text || text === segment.shown) return;
       this.deps.onDictated(segment.shown, text);
@@ -138,8 +144,13 @@ export class DictationSession {
     this.ended = true;
     this.current.speech = this.detector.hasSpeech();
     this.close(this.current);
-    this.finishPromise = this.queue.then(() => this.heard);
+    this.finishPromise = this.quick.then(() => this.heard);
     return this.finishPromise;
+  }
+
+  /** Дождаться и медленной очереди (чистовики досчитаны). */
+  settled(): Promise<void> {
+    return this.quick.then(() => this.slow).then(() => undefined);
   }
 
   cancel(): void {
@@ -148,3 +159,6 @@ export class DictationSession {
     this.current.recorder.stop();
   }
 }
+
+const blob = (segment: Segment): Blob =>
+  new Blob(segment.parts, { type: segment.recorder.mimeType });

@@ -132,9 +132,11 @@ export function MicrophoneButton({
     // The last piece of speech is only complete once the session has finished, so the microphone is
     // released afterwards.
     const heard = await session.finish()
+    // Чистовики досчитываются в фоне — микрофон выключен, кнопка в покое.
     stopTracks()
     closeContext()
     if (!heard) notifyRef.current('No speech was heard.')
+    sessionRef.current = null
     busy.current = false
     if (mounted.current) setPhase('idle')
   }, [clearTimers, closeContext, stopTracks])
@@ -185,10 +187,10 @@ export function MicrophoneButton({
         let sum = 0
         for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i]
         session.level(Math.sqrt(sum / samples.length), performance.now())
-      }, 100)
+      }, 50)
       draftTimerRef.current = setInterval(() => {
         void session.draft()
-      }, 400)
+      }, 150)
       void (async () => {
         try {
           await fetch('/speech/warm', { method: 'POST', headers: await serviceHeaders() })
@@ -237,6 +239,7 @@ export function MicrophoneButton({
     return () => {
       mounted.current = false
       sessionRef.current?.cancel()
+      // После стопа сеанс уже закончен (sessionRef.current === null) — не отменять.
       sessionRef.current = null
       clearTimers()
       stopTracks()

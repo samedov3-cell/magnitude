@@ -6,16 +6,16 @@ const SPEECH = 0.2;
 const SILENCE = 0.001;
 const STEP = 100;
 
-type Deferred = {
-  resolve: (v: string) => void;
+type Deferred<T> = {
+  resolve: (v: T) => void;
   reject: (e: unknown) => void;
-  promise: Promise<string>;
+  promise: Promise<T>;
 };
 
-const deferred = (): Deferred => {
-  let resolve!: (v: string) => void;
+const deferred = <T,>(): Deferred<T> => {
+  let resolve!: (v: T) => void;
   let reject!: (e: unknown) => void;
-  const promise = new Promise<string>((res, rej) => {
+  const promise = new Promise<T>((res, rej) => {
     resolve = res;
     reject = rej;
   });
@@ -66,18 +66,13 @@ class FakeRecorder implements RecorderLike {
   }
 }
 
-type HarnessOptions = {
-  delays?: number[];
-  texts?: string[];
-};
-
-const createHarness = (options?: HarnessOptions) => {
+const createHarness = () => {
   let now = 0;
   const recorders: FakeRecorder[] = [];
   const log: string[] = [];
   const dictated: Array<[string, string]> = [];
   const failures: string[] = [];
-  const calls: Array<{ blob: Blob; draft: boolean; d: Deferred }> = [];
+  const calls: Array<{ blob: Blob; draft: boolean; d: Deferred<string> }> = [];
 
   const session = new DictationSession(
     {
@@ -88,12 +83,7 @@ const createHarness = (options?: HarnessOptions) => {
       },
       recognize: (blob, draft) => {
         const d = deferred<string>();
-        const index = calls.length;
         calls.push({ blob, draft, d });
-        const delay = options?.delays?.[index];
-        if (delay !== undefined) {
-          setTimeout(() => d.resolve(options?.texts?.[index] ?? ""), delay);
-        }
         return d.promise;
       },
       onDictated: (shown, next) => {
@@ -126,34 +116,47 @@ const createHarness = (options?: HarnessOptions) => {
     level(SILENCE, Math.round(ms / STEP));
   };
 
-  return { session, recorders, log, dictated, failures, calls, level, speak, hush };
+  return {
+    session,
+    recorders,
+    log,
+    dictated,
+    failures,
+    calls,
+    level,
+    speak,
+    hush,
+    drafts: () => calls.filter((c) => c.draft),
+    finals: () => calls.filter((c) => !c.draft),
+  };
 };
 
 describe("DictationSession", () => {
-  it("черновик заменяется чистовиком", async () => {
+  it("быстрый текст показывается сразу, чистовик исправляет его в фоне", async () => {
     const h = createHarness();
     h.speak(600, "при");
     const draftPromise = h.session.draft();
-    h.calls[0].d.resolve("при");
+    await until(() => h.drafts().length === 1);
+    h.drafts()[0].d.resolve("при");
     await draftPromise;
     expect(h.dictated).toEqual([["", "при"]]);
 
     h.hush(700);
-    await until(() => h.calls.length === 2);
-    h.calls[1].d.resolve("привет");
-    await tick();
+    await until(() => h.drafts().length === 2);
+    h.drafts()[1].d.resolve("привет");
+    await until(() => h.dictated.length === 2);
     expect(h.dictated).toEqual([["", "при"], ["при", "привет"]]);
   });
 
-  it("последняя часть записи попадает в чистовик", async () => {
+  it("последняя часть записи попадает в быстрый текст", async () => {
     const h = createHarness();
     h.speak(600, "прив");
     h.recorders[0].tail = new Blob(["вет"]);
     const finishPromise = h.session.finish();
-    await until(() => h.calls.length === 1);
-    const text = await h.calls[0].blob.text();
+    await until(() => h.drafts().length === 1);
+    const text = await h.drafts()[0].blob.text();
     expect(text).toBe("приввет");
-    h.calls[0].d.resolve("привет");
+    h.drafts()[0].d.resolve("привет");
     const heard = await finishPromise;
     expect(heard).toBe(true);
     expect(h.dictated).toEqual([["", "привет"]]);
@@ -166,58 +169,110 @@ describe("DictationSession", () => {
     expect(h.log).toEqual(["start", "start", "stop"]);
     expect(h.recorders.length).toBe(2);
     expect(h.recorders[0].stops).toBe(1);
-    expect(h.recorders[1].starts).toEqual([500]);
+    expect(h.recorders[1].starts).toEqual([200]);
   });
 
-  it("два куска — чистовики по порядку, даже если второй готов раньше", async () => {
-    const h = createHarness({ delays: [30, 0], texts: ["первый", "второй"] });
+  it("два куска — быстрый текст по порядку", async () => {
+    const h = createHarness();
     h.speak(600);
     h.hush(700);
     h.speak(600);
     h.hush(700);
+    await until(() => h.drafts().length === 1);
+    h.drafts()[0].d.resolve("первый");
+    await until(() => h.drafts().length === 2);
+    h.drafts()[1].d.resolve("второй");
     await until(() => h.dictated.length === 2);
     expect(h.dictated).toEqual([["", "первый"], ["", "второй"]]);
   });
 
-  it("черновик нового куска не показывается, пока не показан чистовик прошлого", async () => {
+  it("черновик нового куска показывается, пока чистовик прошлого ещё считается", async () => {
     const h = createHarness();
     h.speak(600, "а");
     h.hush(700);
-    // waiting > 0, черновик не должен вызвать recognize
-    const draftPromise = h.session.draft();
-    await draftPromise;
-    expect(h.calls.length).toBe(0);
-
-    await until(() => h.calls.length === 1);
-    h.calls[0].d.resolve("а");
-    await tick();
+    await until(() => h.drafts().length === 1);
+    h.drafts()[0].d.resolve("а");
+    await until(() => h.dictated.length === 1);
     expect(h.dictated).toEqual([["", "а"]]);
 
+    // чистовик прошлого ещё не готов, но черновик нового уже показывается
     h.speak(600, "б");
     const draft2 = h.session.draft();
-    await until(() => h.calls.length === 2);
-    expect(h.calls[1].draft).toBe(true);
-    h.calls[1].d.resolve("б");
+    await until(() => h.drafts().length === 2);
+    expect(h.drafts()[1].draft).toBe(true);
+    h.drafts()[1].d.resolve("б");
     await draft2;
     expect(h.dictated).toEqual([["", "а"], ["", "б"]]);
+
+    // чистовик прошлого заменяет именно свой текст
+    await until(() => h.finals().length === 1);
+    h.finals()[0].d.resolve("альфа");
+    await until(() => h.dictated.length === 3);
+    expect(h.dictated).toEqual([["", "а"], ["", "б"], ["а", "альфа"]]);
+  });
+
+  it("чистовик прошлого куска заменяет именно свой текст", async () => {
+    const h = createHarness();
+    h.speak(600, "а");
+    h.hush(700);
+    await until(() => h.drafts().length === 1);
+    h.drafts()[0].d.resolve("а");
+    await until(() => h.dictated.length === 1);
+
+    h.speak(600, "б");
+    h.hush(700);
+    await until(() => h.drafts().length === 2);
+    h.drafts()[1].d.resolve("б");
+    await until(() => h.dictated.length === 2);
+    expect(h.dictated).toEqual([["", "а"], ["", "б"]]);
+
+    // чистовик первого куска исправляет именно его показанный текст
+    await until(() => h.finals().length === 1);
+    h.finals()[0].d.resolve("альфа");
+    await until(() => h.dictated.length === 3);
+    expect(h.dictated[2]).toEqual(["а", "альфа"]);
+  });
+
+  it("finish() не ждёт чистовика, settled() ждёт", async () => {
+    const h = createHarness();
+    h.speak(600, "а");
+    const finishPromise = h.session.finish();
+    await until(() => h.drafts().length === 1);
+    h.drafts()[0].d.resolve("а");
+    const heard = await finishPromise;
+    expect(heard).toBe(true);
+    expect(h.dictated).toEqual([["", "а"]]);
+
+    // чистовик ещё не готов — settled() не разрешается
+    let settledDone = false;
+    void h.session.settled().then(() => {
+      settledDone = true;
+    });
+    await until(() => h.finals().length === 1);
+    await tick();
+    expect(settledDone).toBe(false);
+
+    h.finals()[0].d.resolve("точно");
+    await until(() => settledDone);
+    expect(h.dictated).toEqual([["", "а"], ["а", "точно"]]);
   });
 
   it("опоздавший черновик законченного куска отброшен", async () => {
     const h = createHarness();
     h.speak(600, "а");
     const draftPromise = h.session.draft();
-    await until(() => h.calls.length === 1);
-    expect(h.calls[0].draft).toBe(true);
+    await until(() => h.drafts().length === 1);
+    expect(h.drafts()[0].draft).toBe(true);
 
     h.hush(700);
     // черновик разрешается после cut — должен быть отброшен
-    h.calls[0].d.resolve("черновик");
+    h.drafts()[0].d.resolve("черновик");
     await draftPromise;
     expect(h.dictated).toEqual([]);
 
-    await until(() => h.calls.length === 2);
-    h.calls[1].d.resolve("итог");
-    await tick();
+    await until(() => h.drafts().length === 2);
+    h.drafts()[1].d.resolve("итог");
+    await until(() => h.dictated.length === 1);
     expect(h.dictated).toEqual([["", "итог"]]);
   });
 
@@ -234,9 +289,9 @@ describe("DictationSession", () => {
     const h = createHarness();
     h.speak(600, "а");
     const draftPromise = h.session.draft();
-    await until(() => h.calls.length === 1);
+    await until(() => h.drafts().length === 1);
     h.session.cancel();
-    h.calls[0].d.resolve("черновик");
+    h.drafts()[0].d.resolve("черновик");
     await draftPromise;
     expect(h.dictated).toEqual([]);
     // level после cancel не создаёт новых recorder'ов
@@ -245,29 +300,43 @@ describe("DictationSession", () => {
     expect(h.recorders.length).toBe(count);
   });
 
-  it("ошибка чистовика — onFailure один раз, черновик остаётся", async () => {
+  it("ошибка чистовика при показанном быстром тексте не вызывает onFailure", async () => {
     const h = createHarness();
     h.speak(600, "а");
-    const draftPromise = h.session.draft();
-    await until(() => h.calls.length === 1);
-    h.calls[0].d.resolve("черновик");
-    await draftPromise;
+    h.hush(700);
+    await until(() => h.drafts().length === 1);
+    h.drafts()[0].d.resolve("черновик");
+    await until(() => h.dictated.length === 1);
     expect(h.dictated).toEqual([["", "черновик"]]);
 
+    await until(() => h.finals().length === 1);
+    h.finals()[0].d.reject(new Error("fail"));
+    await tick();
+    expect(h.failures.length).toBe(0);
+    expect(h.dictated).toEqual([["", "черновик"]]);
+  });
+
+  it("ошибка чистовика, когда ничего не показано, — onFailure один раз", async () => {
+    const h = createHarness();
+    h.speak(600);
     h.hush(700);
-    await until(() => h.calls.length === 2);
-    h.calls[1].d.reject(new Error("fail"));
+    await until(() => h.drafts().length === 1);
+    h.drafts()[0].d.resolve("");
+    await until(() => h.finals().length === 1);
+    h.finals()[0].d.reject(new Error("fail"));
     await tick();
     expect(h.failures.length).toBe(1);
-    expect(h.dictated).toEqual([["", "черновик"]]);
+    expect(h.dictated).toEqual([]);
 
     // второй кусок тоже падает — onFailure не вызывается повторно
     h.speak(600);
     h.hush(700);
-    await until(() => h.calls.length === 3);
-    h.calls[2].d.reject(new Error("fail2"));
+    await until(() => h.drafts().length === 2);
+    h.drafts()[1].d.resolve("");
+    await until(() => h.finals().length === 2);
+    h.finals()[1].d.reject(new Error("fail2"));
     await tick();
     expect(h.failures.length).toBe(1);
-    expect(h.dictated).toEqual([["", "черновик"]]);
+    expect(h.dictated).toEqual([]);
   });
 });
