@@ -84,6 +84,32 @@ export class PauseDetector {
   }
 }
 
+const countWords = (text: string): number => text.trim().split(/\s+/).filter(Boolean).length;
+
+const ELLIPSIS = /(?:\.\.\.|…)$/;
+const SENTENCE_END = /([.?!])$/;
+const WORD_OR_DIGIT = /[\p{L}\p{N}]$/u;
+
+/**
+ * Точный текст нельзя принимать вслепую: модель иногда рвёт конец фразы
+ * или теряет/наплывает слова. Если точный текст выглядит хуже быстрого —
+ * оставляем быстрый.
+ */
+export const pickPrecise = (quick: string, precise: string): string => {
+  if (!precise) return quick;
+  if (!quick) return precise;
+  // точный оборван на середине — быстрый целее
+  if (ELLIPSIS.test(precise) && !ELLIPSIS.test(quick)) return quick;
+  const quickWords = countWords(quick);
+  if (quickWords >= 4) {
+    const preciseWords = countWords(precise);
+    if (preciseWords < quickWords * 0.6 || preciseWords > quickWords * 1.6) return quick;
+  }
+  const sign = quick.match(SENTENCE_END)?.[1];
+  if (sign && WORD_OR_DIGIT.test(precise)) return precise + sign;
+  return precise;
+};
+
 /** Дописывает text к before через пробел. */
 export const joinText = (before: string, text: string): string => {
   if (!text) return before;

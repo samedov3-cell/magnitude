@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PauseDetector, joinText, replaceDictated } from "./dictation";
+import { PauseDetector, joinText, pickPrecise, replaceDictated } from "./dictation";
 
 const feed = (d: PauseDetector, level: number, from: number, to: number, step = 100): string[] => {
   const out: string[] = [];
@@ -69,6 +69,44 @@ describe("joinText", () => {
   it("пустой text ничего не меняет", () => {
     expect(joinText("привет", "")).toBe("привет");
     expect(joinText("", "")).toBe("");
+  });
+});
+
+describe("pickPrecise", () => {
+  it("пустой quick — берём precise, пустой precise — quick", () => {
+    expect(pickPrecise("", "альфа")).toBe("альфа");
+    expect(pickPrecise("альфа", "")).toBe("альфа");
+    expect(pickPrecise("", "")).toBe("");
+  });
+
+  it("оборванный точный текст не заменяет быстрый", () => {
+    expect(pickPrecise("через голос.", "через гу...")).toBe("через голос.");
+    expect(pickPrecise("через голос", "через гу…")).toBe("через голос");
+  });
+
+  it("если оба оборваны, берём precise", () => {
+    expect(pickPrecise("через гу...", "через г...")).toBe("через г...");
+  });
+
+  it("слишком короткий или длинный precise отбрасывается", () => {
+    const quick = "один два три четыре пять";
+    expect(pickPrecise(quick, "один два")).toBe(quick);
+    expect(pickPrecise(quick, "один два три четыре пять шесть семь восемь десять одиннадцать")).toBe(quick);
+  });
+
+  it("в коротком quick проверка числа слов не применяется", () => {
+    expect(pickPrecise("очень коротко", "совсем иначе")).toBe("совсем иначе");
+  });
+
+  it("знак конца фразы переносится на precise", () => {
+    expect(pickPrecise("привет мир.", "привет мир")).toBe("привет мир.");
+    expect(pickPrecise("кто там?", "кто там")).toBe("кто там?");
+    expect(pickPrecise("вот так!", "вот так")).toBe("вот так!");
+  });
+
+  it("precise со своим знаком конца фразы не меняется", () => {
+    expect(pickPrecise("привет мир.", "привет мир.")).toBe("привет мир.");
+    expect(pickPrecise("привет мир.", "привет мир!")).toBe("привет мир!");
   });
 });
 

@@ -1,4 +1,4 @@
-import { PauseDetector } from "./dictation";
+import { PauseDetector, pickPrecise } from "./dictation";
 
 export interface RecorderLike {
   start(timeslice: number): void;
@@ -100,10 +100,11 @@ export class DictationSession {
         this.slow = this.slow.then(async () => {
           try {
             const text = (await this.deps.recognize(blob(), false)).trim();
+            const next = pickPrecise(segment.shown, text);
             if (this.cancelled) return;
-            if (text && text !== segment.shown) {
-              this.deps.onDictated(segment.shown, text);
-              segment.shown = text;
+            if (next && next !== segment.shown) {
+              this.deps.onDictated(segment.shown, next);
+              segment.shown = next;
             }
           } catch {
             if (!this.failed && !segment.shown) {

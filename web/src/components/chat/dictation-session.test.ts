@@ -312,8 +312,25 @@ describe("DictationSession", () => {
     await until(() => h.finals().length === 1);
     h.finals()[0].d.reject(new Error("fail"));
     await tick();
+    await tick();
     expect(h.failures.length).toBe(0);
     expect(h.dictated).toEqual([["", "черновик"]]);
+  });
+
+  it("обрыв точного текста не заменяет показанный", async () => {
+    const h = createHarness();
+    h.speak(600, "через голос");
+    h.hush(700);
+    await until(() => h.drafts().length === 1);
+    h.drafts()[0].d.resolve("через голос.");
+    await until(() => h.dictated.length === 1);
+    expect(h.dictated).toEqual([["", "через голос."]]);
+
+    await until(() => h.finals().length === 1);
+    h.finals()[0].d.resolve("через гу...");
+    await tick();
+    await tick();
+    expect(h.dictated).toEqual([["", "через голос."]]);
   });
 
   it("ошибка чистовика, когда ничего не показано, — onFailure один раз", async () => {
@@ -326,6 +343,7 @@ describe("DictationSession", () => {
     h.finals()[0].d.reject(new Error("fail"));
     await tick();
     expect(h.failures.length).toBe(1);
+    await tick();
     expect(h.dictated).toEqual([]);
 
     // второй кусок тоже падает — onFailure не вызывается повторно
@@ -337,6 +355,7 @@ describe("DictationSession", () => {
     h.finals()[1].d.reject(new Error("fail2"));
     await tick();
     expect(h.failures.length).toBe(1);
+    await tick();
     expect(h.dictated).toEqual([]);
   });
 });
