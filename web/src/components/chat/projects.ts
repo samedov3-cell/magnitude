@@ -121,6 +121,32 @@ function newId(): string {
   return `project-${Date.now().toString(36)}-${fallbackId}`
 }
 
+/** The service's identity, which its project routes ask for; the app reads it from the service itself. */
+const serviceHeaders = async (): Promise<Record<string, string>> => {
+  const health = (await (await fetch('/health')).json()) as { readonly id?: string }
+  return { 'content-type': 'application/json', 'x-magnitude-acn-id': health.id ?? '' }
+}
+
+/** Tells the service the projects and their chats, so the model can work in a chat's folder. */
+async function syncProjects(): Promise<void> {
+  try {
+    const body = JSON.stringify({ projects: getProjects(), chats: getChatProjects() })
+    await fetch('/projects', { method: 'PUT', headers: await serviceHeaders(), body })
+  } catch {
+    // The service is starting or stopped: the next change, or the next message, tells it again.
+  }
+}
+
+/** Answers a change the model asks to make; false when it no longer waits for an answer. */
+export async function answerProjectEdit(id: string, allow: boolean): Promise<boolean> {
+  try {
+    const response = await fetch('/projects/edits', { method: 'POST', headers: await serviceHeaders(), body: JSON.stringify({ id, allow }) })
+    return response.ok
+  } catch {
+    return false
+  }
+}
+
 export function useProjects(): readonly Project[] {
   return useSyncExternalStore(subscribe, getProjects, getProjects)
 }
@@ -143,6 +169,7 @@ export function useProjectOfChat(chatId: string | null | undefined): Project | n
 export function createProject(name: string, path: string): Project {
   const project: Project = { id: newId(), name, path }
   writeJSON(PROJECTS_KEY, [...getProjects(), project])
+  void syncProjects()
   return project
 }
 
@@ -151,6 +178,7 @@ export function renameProject(id: string, name: string): void {
     PROJECTS_KEY,
     getProjects().map(project => (project.id === id ? { ...project, name } : project)),
   )
+  void syncProjects()
 }
 
 export function removeProject(id: string): void {
@@ -158,11 +186,17 @@ export function removeProject(id: string): void {
     PROJECTS_KEY,
     getProjects().filter(project => project.id !== id),
   )
+  void syncProjects()
 }
 
-export function assignChatToProject(chatId: string, projectId: string): void {
+/** Puts a chat in a project; resolves once the service knows, so a message sent after it is answered in the folder. */
+export function assignChatToProject(chatId: string, projectId: string): Promise<void> {
   writeJSON(CHAT_PROJECTS_KEY, { ...getChatProjects(), [chatId]: projectId })
+  return syncProjects()
 }
+
+/** Tells the service the projects again before a message, in case it restarted since. */
+export const refreshServiceProjects = syncProjects
 
 export function useCollapsedProjects(): {
   readonly collapsed: Readonly<Record<string, boolean>>

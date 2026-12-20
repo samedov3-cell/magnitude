@@ -16,7 +16,8 @@ import type * as Native from "@magnitudedev/icn-protocol/schemas"
 import { type ChatStoreError, isChatStoreError } from "@magnitudedev/storage"
 import { InferenceActivity } from "../inference-activity"
 import { ServingUsage, ServingUsageRecord } from "../serving-usage"
-import { ChatAttachmentReader, ChatEngine, ResponseActivity, storageFailed } from "./engine"
+import { ChatAttachmentReader, ChatEngine, ChatProject, ResponseActivity, storageFailed } from "./engine"
+import { generateInProject } from "./project-generation"
 import { Transcript } from "./folds"
 import { ChatInference, requestRejected } from "./inference"
 import { buildRequest, historyAttachmentIds, historyHasImages } from "./request"
@@ -251,7 +252,16 @@ export const Generation = ChatEngine.Worker.define({
           : false
         const request = yield* buildRequest(history, started, { attachments, vision }).pipe(Effect.mapError(() => requestRejected))
         observed.requested = true
-        const chunks = yield* Stream.toQueue(inference.generate(request))
+        const service = yield* Effect.serviceOption(ChatProject)
+        const chunks = yield* Option.match(service, {
+          onNone: () => Stream.toQueue(inference.generate(request)),
+          onSome: (chatProject) => Effect.flatMap(chatProject.current, (current) =>
+            Option.match(current, {
+              onNone: () => Stream.toQueue(inference.generate(request)),
+              onSome: (project) => Stream.toQueue(generateInProject(inference.generate, project)(request)),
+            })
+          ),
+        })
         let streaming = true
         while (streaming) {
           const next = yield* Option.match(observed.group, {

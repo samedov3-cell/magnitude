@@ -11,6 +11,7 @@ import {
   type SessionEvent,
 } from "@magnitudedev/acn-protocol"
 import type { ChatStoreError, StoredChatAttachment } from "@magnitudedev/storage"
+import { ChatProjects } from "./project-store"
 
 /** Reads stored attachment payloads for the open chat session when building inference requests. */
 export interface ChatAttachmentReader {
@@ -19,6 +20,17 @@ export interface ChatAttachmentReader {
   ) => Effect.Effect<ReadonlyMap<AttachmentId, StoredChatAttachment>, ChatStoreError>
 }
 export const ChatAttachmentReader = Context.GenericTag<ChatAttachmentReader>("@magnitudedev/acn/ChatAttachmentReader")
+
+/** The project opened in the current chat session, or none when the chat has no project. */
+export interface ChatProject {
+  readonly current: Effect.Effect<
+    Option.Option<{ root: string; name: string; ask: (id: string, signal: AbortSignal) => Promise<boolean> }>
+  >
+}
+export const ChatProject = Context.GenericTag<ChatProject>("@magnitudedev/acn/ChatProject")
+
+/** The chat-to-project store backing the current chat's project. */
+export const ChatProjectsStore = Context.GenericTag<ChatProjects>("@magnitudedev/acn/ChatProjectsStore")
 
 /** The chat engine family: one session's events, stored in the chat store. */
 export const ChatEngine = EventEngine.define<SessionEvent, "_tag", ChatStoreError>({ discriminator: "_tag" })

@@ -32,20 +32,24 @@ describe("project tools", () => {
     const result = await runTool(root, "edit_file", JSON.stringify({ path: "notes.txt", old_text: "two", new_text: "deux" }), hooks)
     expect(result).toBe("Changed notes.txt.")
     expect(await readFileRaw(join(root, "notes.txt"), "utf8")).toBe("one\ndeux\n")
-    expect(shown).toHaveLength(1)
+    expect(shown).toHaveLength(2)
     expect(shown[0]).toContain("```magnitude-edit")
+    expect(shown[1]).toContain("notes.txt · changed")
+    expect(shown[1]).toContain(`"answers":"${asked[0]}"`)
     expect(asked).toHaveLength(1)
   })
 
   it("leaves the file untouched when the user declines", async () => {
     const root = await fresh()
     await writeFile(join(root, "notes.txt"), "one\ntwo\n")
-    const { shown, hooks } = collect(async () => false)
+    const { shown, asked, hooks } = collect(async () => false)
     const result = await runTool(root, "edit_file", JSON.stringify({ path: "notes.txt", old_text: "two", new_text: "deux" }), hooks)
     expect(result).toBe("The user declined this change.")
     expect(await readFileRaw(join(root, "notes.txt"), "utf8")).toBe("one\ntwo\n")
-    expect(shown).toHaveLength(1)
+    expect(shown).toHaveLength(2)
     expect(shown[0]).toContain("```magnitude-edit")
+    expect(shown[1]).toContain("notes.txt · not changed")
+    expect(shown[1]).toContain(`"answers":"${asked[0]}"`)
   })
 
   it("refuses to read a file outside the project root", async () => {

@@ -11,6 +11,7 @@ import Markdown, { type Components } from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { CopyText, SentAt, ThinkingFor, number, seconds, tokens } from "./shared"
 import { ChatCodeBlock } from "./code-block"
+import { StepsResponse, projectStep } from "./project-steps"
 import { rehypeLongTokens } from "./long-tokens"
 import { FailureDetails } from "../failure-details"
 /** A response's parts of one kind, joined in order. */
@@ -68,7 +69,7 @@ export function ChatResponse({
           </div>
         </details>
       )}
-      {content && <ChatMarkdown content={content} notify={notify} />}
+      {content && <StepsResponse.Provider value={{ content, running }}><ChatMarkdown content={content} notify={notify} /></StepsResponse.Provider>}
       {!running && (
         <>
           {Option.isSome(failure) && (
@@ -135,6 +136,8 @@ const ChatMarkdown = memo(function ChatMarkdown({
               classes.find((name) => String(name).startsWith("language-")) ?? ""
             ).slice(9)
           : ""
+        const step = projectStep(language, text)
+        if (step !== null) return step
         return <ChatCodeBlock code={text} language={language} notify={notify} />
       },
       // A list's numbers sit in its own padding, so it is as wide as its widest number ("138.") and never cut off.

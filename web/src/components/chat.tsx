@@ -64,7 +64,7 @@ import { ComposerAlert, composerError } from "./chat/composer-alert"
 import { ChatResponse } from "./chat/response"
 import { ChatRequestStatus } from "./chat/activity"
 import { ChatTitle } from "./chat/chat-title"
-import { assignChatToProject, clearNewChatProject, useNewChatProject, useProjectOfChat } from "./chat/projects"
+import { assignChatToProject, clearNewChatProject, refreshServiceProjects, useNewChatProject, useProjectOfChat } from "./chat/projects"
 import { ModelPicker, type PickerModel } from "./chat/model-picker"
 import { chatModelsPending, useChatModels } from "./chat/served-models"
 import { ChatSkeleton, ChatTranscriptSkeleton, ModelPickerSkeleton } from "./chat/skeletons"
@@ -315,12 +315,14 @@ function ChatView({
     const rawUploads = uploads.map((pendingUpload) => pendingUpload.upload)
     follow.current = true
     try {
+      if (id !== null && project !== null) await refreshServiceProjects()
       // A new chat starts with its first message; an existing one is sent the next.
       let submitted: { readonly chatId: SessionId; readonly responseId: MessageId; readonly text: string }
       if (!id) {
         const payload = Effect.runSync(
           chatSend(Effect.runSync(generateSessionId), text, ready.value, rawUploads)
         )
+        if (project !== null) await assignChatToProject(payload.chatId, project.id)
         await start(payload)
         submitted = payload
       } else if (replaces) {
@@ -345,7 +347,6 @@ function ChatView({
         registry.set(chatDraft(submitted.chatId), next)
         setNewDraft({ ...latest, text: "", uploads: [], submitted: null })
         if (registry.get(selectedChat) === id) select(submitted.chatId)
-        if (project !== null) assignChatToProject(submitted.chatId, project.id)
       }
       input.current?.focus()
     } catch {

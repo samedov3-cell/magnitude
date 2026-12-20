@@ -105,7 +105,7 @@ export function projectPrompt(name: string): string {
   ].join(" ")
 }
 
-export type ToolStep = { tool: string; detail: string; ok: boolean }
+export type ToolStep = { tool: string; detail: string; ok: boolean; /** The change this step answers. */ answers?: string }
 
 export function toolBlock(step: ToolStep): string {
   return `\n\n\`\`\`magnitude-tool\n${JSON.stringify(step)}\n\`\`\`\n\n`
@@ -227,8 +227,12 @@ export async function runTool(
         const id = crypto.randomUUID()
         hooks.show(editBlock({ id, path: edit.path, diff: makeDiff(edit.before, edit.after) }))
         const allowed = await hooks.ask(id)
-        if (!allowed) return "The user declined this change."
+        if (!allowed) {
+          hooks.show(toolBlock({ tool: name, detail: `${edit.path} · not changed`, ok: true, answers: id }))
+          return "The user declined this change."
+        }
         await applyEdit(root, edit)
+        hooks.show(toolBlock({ tool: name, detail: `${edit.path} · changed`, ok: true, answers: id }))
         return `Changed ${edit.path}.`
       }
       default:

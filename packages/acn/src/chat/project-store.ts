@@ -1,5 +1,5 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
-import { dirname } from "node:path"
+import { dirname, join } from "node:path"
 
 export type ProjectState = { projects: { id: string; name: string; path: string }[]; chats: Record<string, string> }
 
@@ -28,6 +28,16 @@ const parseState = (text: string): ProjectState | undefined => {
     chats[chatId] = projectId
   }
   return { projects: state.projects, chats }
+}
+
+const opened = new Map<string, ChatProjects>()
+
+/** The projects kept in a data folder: one instance, so the chat that asks and the route that answers share it. */
+export const chatProjectsIn = (dataDir: string): ChatProjects => {
+  const file = join(dataDir, "projects.json")
+  const projects = opened.get(file) ?? new ChatProjects(file)
+  opened.set(file, projects)
+  return projects
 }
 
 export class ChatProjects {

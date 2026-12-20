@@ -1,6 +1,9 @@
 import { BunSqliteDriverLayer } from "@magnitudedev/storage/sqlite/bun"
 import { ChatInferenceLive } from "./chat/inference"
 import { ChatServiceLive } from "./chat/service"
+import { ChatProjectsStore } from "./chat/engine"
+import { chatProjectsIn } from "./chat/project-store"
+import { installChatProjectRoutes } from "./chat/project-routes"
 import { ChatModelDefaultsStoreLive } from "./chat/model-defaults"
 import {
   BunHttpServer,
@@ -327,7 +330,7 @@ const AcnServicesLayer = (dataDir: string) => {
   const withUsage = Layer.provideMerge(Layer.merge(ServingUsageLive, InferenceActivityLive), withCatalog)
   const withInference = Layer.provideMerge(ChatInferenceLive, withUsage)
   const withChats = Layer.provideMerge(
-    ChatServiceLive.pipe(Layer.provide(ChatStoreLive.pipe(Layer.provide(BunSqliteDriverLayer)))),
+    ChatServiceLive.pipe(Layer.provide(Layer.succeed(ChatProjectsStore, chatProjectsIn(dataDir))), Layer.provide(ChatStoreLive.pipe(Layer.provide(BunSqliteDriverLayer)))),
     withInference,
   )
   const withModelCatalog = Layer.provideMerge(Layer.merge(ModelCatalogLive, RecommendationsLive), withChats)
@@ -1099,6 +1102,7 @@ export const launchAcnServer = (options: AcnServerOptions, owner: AcnOwnerContro
       const usage = Context.get(applicationContext, ServingUsage)
       const activity = Context.get(applicationContext, InferenceActivity)
       yield* installAcnPublicRoutes(router, lifecycle, icn, remote, makeUsageFetch(icn.origin, usage), usage, activity)
+      yield* installChatProjectRoutes(router, remote, chatProjectsIn(dataDir))
       const hardware = yield* Context.get(applicationContext, IcnHardware).get.pipe(
         Effect.map(({ state }) => Option.some(state)),
         Effect.catchAll(() => Effect.succeed(Option.none())),

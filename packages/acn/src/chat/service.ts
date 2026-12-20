@@ -28,7 +28,7 @@ import { ChatStore, type ChatSessionRecord, type ChatStoreError, committedRecord
 import { AcnChanges } from "../changes"
 import { hasImageUpload, materializeUploads } from "./attachments"
 import * as Commands from "./commands"
-import { ChatAttachmentReader, ChatEngine, settled, storageFailed } from "./engine"
+import { ChatAttachmentReader, ChatEngine, ChatProject, ChatProjectsStore, settled, storageFailed } from "./engine"
 import { lastObserved, Live, Seen, Transcript } from "./folds"
 import { Generation } from "./generation"
 import { ChatInference } from "./inference"
@@ -166,6 +166,7 @@ export const ChatServiceLive = Layer.scoped(
     const store = yield* ChatStore
     const changes = yield* AcnChanges
     const inference = yield* ChatInference
+    const projects = yield* Effect.serviceOption(ChatProjectsStore)
     const listChanged = changes.publish({ operation: Chat.list._tag })
 
     const instances = yield* makeInstances({
@@ -184,6 +185,13 @@ export const ChatServiceLive = Layer.scoped(
         }).pipe(
           Effect.provideService(ChatAttachmentReader, {
             read: (ids) => store.readAttachments(chatId, ids),
+          }),
+          Effect.provideService(ChatProject, {
+            current: Option.match(projects, {
+              onNone: () => Effect.succeedNone,
+              onSome: (known) => Effect.map(Effect.promise(() => known.projectOf(chatId)), (found) =>
+                Option.map(Option.fromNullable(found), ({ path, name }) => ({ root: path, name, ask: (id: string, signal: AbortSignal) => known.ask(id, signal) }))),
+            }),
           }),
         ))
         const facade = ChatFacade.make({ runtime })
