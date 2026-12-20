@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { CircleNotchIcon, MicrophoneIcon, StopIcon } from '@phosphor-icons/react'
 import { Button } from '../ui/button'
 import { serviceHeaders } from './projects'
+import { DictationSession, type RecorderLike } from './dictation-session'
 
 /** The longest a single dictation may run before it is sent on its own. */
 const MAX_RECORDING_MS = 300_000
@@ -18,14 +19,38 @@ const errorName = (error: unknown): string =>
     ? (error as { name: string }).name
     : ''
 
+/** The browser's recorder types its handlers around its own event; the session only needs the parts it uses. */
+const asRecorder = (recorder: MediaRecorder): RecorderLike => ({
+  start: (timeslice) => recorder.start(timeslice),
+  stop: () => recorder.stop(),
+  get state() {
+    return recorder.state
+  },
+  get mimeType() {
+    return recorder.mimeType
+  },
+  get ondataavailable(): ((event: { data: Blob }) => void) | null {
+    return null
+  },
+  set ondataavailable(handler) {
+    recorder.ondataavailable = handler === null ? null : (event) => handler({ data: event.data })
+  },
+  get onstop(): (() => void) | null {
+    return null
+  },
+  set onstop(handler) {
+    recorder.onstop = handler
+  },
+})
+
 /** Composer button that dictates a message with the service's speech recognition. */
 export function MicrophoneButton({
   disabled,
-  onText,
+  onDictated,
   notify,
 }: {
   disabled: boolean
-  onText: (text: string) => void
+  onDictated: (shown: string, next: string) => void
   notify: (text: string) => void
 }): React.ReactElement | null {
   const [available, setAvailable] = useState(false)
@@ -34,13 +59,20 @@ export function MicrophoneButton({
 
   const mounted = useRef(true)
   const busy = useRef(false)
-  const cancelled = useRef(false)
-  const recorderRef = useRef<MediaRecorder | null>(null)
+  const sessionRef = useRef<DictationSession | null>(null)
   const streamRef = useRef<MediaStream | null>(null)
-  const chunksRef = useRef<Blob[]>([])
+  const contextRef = useRef<AudioContext | null>(null)
+  const levelTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const draftTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const autoStopRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const startedAt = useRef(0)
   const hintRef = useRef<string>((navigator.language ?? 'en').slice(0, 2).toLowerCase())
+  // The session holds these for the whole recording, so they are kept in refs that are refreshed on
+  // every render: it must always call the newest callbacks.
+  const onDictatedRef = useRef(onDictated)
+  const notifyRef = useRef(notify)
+  onDictatedRef.current = onDictated
+  notifyRef.current = notify
 
   const stopTracks = useCallback(() => {
     const stream = streamRef.current
@@ -49,65 +81,77 @@ export function MicrophoneButton({
     for (const track of stream.getTracks()) track.stop()
   }, [])
 
-  const clearAutoStop = useCallback(() => {
+  const closeContext = useCallback(() => {
+    const context = contextRef.current
+    contextRef.current = null
+    if (context === null) return
+    void context.close().catch(() => undefined)
+  }, [])
+
+  const clearTimers = useCallback(() => {
+    if (levelTimerRef.current !== null) {
+      clearInterval(levelTimerRef.current)
+      levelTimerRef.current = null
+    }
+    if (draftTimerRef.current !== null) {
+      clearInterval(draftTimerRef.current)
+      draftTimerRef.current = null
+    }
     if (autoStopRef.current !== null) {
       clearTimeout(autoStopRef.current)
       autoStopRef.current = null
     }
   }, [])
 
-  const finish = useCallback(
-    async (recorder: MediaRecorder) => {
-      const chunks = cancelled.current ? [] : chunksRef.current
-      chunksRef.current = []
-      stopTracks()
-      clearAutoStop()
-      if (cancelled.current) {
-        cancelled.current = false
-        busy.current = false
-        if (mounted.current) {
-          setElapsed(0)
-          setPhase('idle')
-        }
-        return
-      }
-      setPhase('recognizing')
-      try {
-        const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' })
-        const response = await fetch('/speech?hint=' + encodeURIComponent(hintRef.current), {
-          method: 'POST',
-          headers: { ...(await serviceHeaders()), 'content-type': blob.type },
-          body: blob,
-        })
-        if (!response.ok) {
-          const body = (await response.json().catch(() => undefined)) as { error?: string } | undefined
-          notify(body?.error ?? 'Dictation failed. Please try again.')
-          return
-        }
-        const body = (await response.json().catch(() => ({}))) as { text?: string; language?: string }
-        if (typeof body.language === 'string' && body.language.length > 0) hintRef.current = body.language
-        const text = (body.text ?? '').trim()
-        if (text.length === 0) notify('No speech was heard.')
-        else onText(text)
-      } catch {
-        notify('Dictation failed. Please try again.')
-      } finally {
-        busy.current = false
-        if (mounted.current) setPhase('idle')
-      }
-    },
-    [clearAutoStop, notify, onText, stopTracks],
-  )
+  const recognize = useCallback(async (audio: Blob, draft: boolean): Promise<string> => {
+    const response = await fetch(
+      '/speech?hint=' + encodeURIComponent(hintRef.current) + (draft ? '&draft=1' : ''),
+      {
+        method: 'POST',
+        headers: { ...(await serviceHeaders()), 'content-type': audio.type },
+        body: audio,
+      },
+    )
+    if (!response.ok) throw new Error('speech request failed')
+    const body = (await response.json().catch(() => ({}))) as { text?: string; language?: string }
+    // Only a final reading teaches the hint a better language; a draft's guess is not trusted.
+    if (!draft && typeof body.language === 'string' && body.language.length > 0) {
+      hintRef.current = body.language
+    }
+    return body.text ?? ''
+  }, [])
 
-  const stopRecording = useCallback(
-    (send: boolean) => {
-      const recorder = recorderRef.current
-      if (recorder === null || recorder.state === 'inactive') return
-      cancelled.current = !send
-      recorder.stop()
-    },
-    [],
-  )
+  const stopRecording = useCallback(async () => {
+    const session = sessionRef.current
+    if (session === null) return
+    sessionRef.current = null
+    clearTimers()
+    startedAt.current = 0
+    setElapsed(0)
+    setPhase('recognizing')
+    // The last piece of speech is only complete once the session has finished, so the microphone is
+    // released afterwards.
+    const heard = await session.finish()
+    stopTracks()
+    closeContext()
+    if (!heard) notifyRef.current('No speech was heard.')
+    busy.current = false
+    if (mounted.current) setPhase('idle')
+  }, [clearTimers, closeContext, stopTracks])
+
+  const cancelRecording = useCallback(() => {
+    sessionRef.current?.cancel()
+    sessionRef.current = null
+    clearTimers()
+    startedAt.current = 0
+    stopTracks()
+    closeContext()
+    busy.current = false
+    if (mounted.current) {
+      setElapsed(0)
+      setPhase('idle')
+    }
+  }, [clearTimers, closeContext, stopTracks])
 
   const startRecording = useCallback(async () => {
     try {
@@ -120,17 +164,31 @@ export function MicrophoneButton({
         return
       }
       streamRef.current = stream
-      const recorder = new MediaRecorder(stream)
-      recorderRef.current = recorder
-      chunksRef.current = []
-      cancelled.current = false
-      recorder.ondataavailable = event => {
-        if (event.data.size > 0) chunksRef.current.push(event.data)
-      }
-      recorder.onstop = () => {
-        void finish(recorder)
-      }
-      recorder.start()
+      const context = new AudioContext()
+      contextRef.current = context
+      const analyser = context.createAnalyser()
+      analyser.fftSize = 2048
+      context.createMediaStreamSource(stream).connect(analyser)
+      const samples = new Float32Array(analyser.fftSize)
+      const session = new DictationSession(
+        {
+          createRecorder: () => asRecorder(new MediaRecorder(stream)),
+          recognize,
+          onDictated: (shown, next) => onDictatedRef.current(shown, next),
+          onFailure: () => notifyRef.current('Dictation failed. Please try again.'),
+        },
+        performance.now(),
+      )
+      sessionRef.current = session
+      levelTimerRef.current = setInterval(() => {
+        analyser.getFloatTimeDomainData(samples)
+        let sum = 0
+        for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i]
+        session.level(Math.sqrt(sum / samples.length), performance.now())
+      }, 100)
+      draftTimerRef.current = setInterval(() => {
+        void session.draft()
+      }, 400)
       void (async () => {
         try {
           await fetch('/speech/warm', { method: 'POST', headers: await serviceHeaders() })
@@ -141,13 +199,14 @@ export function MicrophoneButton({
       startedAt.current = Date.now()
       setElapsed(0)
       setPhase('recording')
-      clearAutoStop()
-      autoStopRef.current = setTimeout(() => stopRecording(true), MAX_RECORDING_MS)
+      if (autoStopRef.current !== null) clearTimeout(autoStopRef.current)
+      autoStopRef.current = setTimeout(() => void stopRecording(), MAX_RECORDING_MS)
     } catch (error) {
       busy.current = false
       stopTracks()
+      closeContext()
       const name = errorName(error)
-      notify(
+      notifyRef.current(
         name === 'NotAllowedError'
           ? 'Allow the microphone to dictate.'
           : name === 'NotFoundError'
@@ -155,7 +214,7 @@ export function MicrophoneButton({
             : 'Dictation failed. Please try again.',
       )
     }
-  }, [clearAutoStop, finish, notify, stopRecording, stopTracks])
+  }, [clearTimers, closeContext, recognize, stopRecording, stopTracks])
 
   useEffect(() => {
     mounted.current = true
@@ -177,24 +236,22 @@ export function MicrophoneButton({
     })()
     return () => {
       mounted.current = false
-      const recorder = recorderRef.current
-      if (recorder !== null && recorder.state !== 'inactive') {
-        cancelled.current = true
-        recorder.stop()
-      }
+      sessionRef.current?.cancel()
+      sessionRef.current = null
+      clearTimers()
       stopTracks()
-      clearAutoStop()
+      closeContext()
     }
-  }, [clearAutoStop, stopTracks])
+  }, [clearTimers, closeContext, stopTracks])
 
   useEffect(() => {
     if (phase !== 'recording') return
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') stopRecording(false)
+      if (event.key === 'Escape') cancelRecording()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [phase, stopRecording])
+  }, [cancelRecording, phase])
 
   useEffect(() => {
     if (phase !== 'recording') return
@@ -217,7 +274,7 @@ export function MicrophoneButton({
         aria-pressed={recording}
         onClick={() => {
           if (recording) {
-            stopRecording(true)
+            void stopRecording()
             return
           }
           if (phase !== 'idle' || busy.current) return

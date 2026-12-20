@@ -71,6 +71,7 @@ import { chatModelsPending, useChatModels } from "./chat/served-models"
 import { ChatSkeleton, ChatTranscriptSkeleton, ModelPickerSkeleton } from "./chat/skeletons"
 import { submitBlocked } from "./chat/submit-blocked"
 import { MESSAGE_CHARS, PASTE_TOO_LONG, noticeAfterEdit, pasteTooLong } from "./chat/paste"
+import { replaceDictated } from "./chat/dictation"
 import { useNavigate } from "../session"
 import type { ServiceObservation } from "../service-view"
 
@@ -279,20 +280,21 @@ function ChatView({
       submitted: null,
     })
   }
-  // Dictated text joins what is already in the composer. The newest draft is read from the registry, not the
-  // render's `draft`, because the person could have typed while the speech was being recognized.
-  const appendDictated = (text: string) => {
+  // Dictated text replaces what the session has shown so far, so words appear as the person speaks. The newest
+  // draft is read from the registry, not the render's `draft`, because the person could have typed meanwhile.
+  const applyDictated = (shown: string, next: string) => {
     const latest = registry.get(draftAtom)
     const base = chatComposerText(latest, lastAssistant)
-    const joined = base.trim() === "" ? text : base + (base.endsWith(" ") || base.endsWith("\n") ? "" : " ") + text
-    const limited = joined.slice(0, MESSAGE_CHARS)
+    const limited = replaceDictated(base, shown, next).slice(0, MESSAGE_CHARS)
+    if (limited === base) return
     registry.set(draftAtom, {
       ...latest,
       text: limited,
       uploads: chatComposerUploads(latest, lastAssistant),
       submitted: null,
     })
-    input.current?.focus()
+    // Taking focus while the person is typing would move their caret.
+    if (document.activeElement !== input.current) input.current?.focus()
   }
 
   // The one rule for what may be submitted, which the send button and Enter share: a chosen,
@@ -582,7 +584,7 @@ function ChatView({
               <div className="mt-3 flex items-end justify-between gap-2">
                 <div className="flex shrink-0 items-center">
                   <AddAttachmentMenu onFiles={(files) => void addFiles(files)} input={input} disabled={pending} />
-                  <MicrophoneButton disabled={pending} onText={appendDictated} notify={setNotice} />
+                  <MicrophoneButton disabled={pending} onDictated={applyDictated} notify={setNotice} />
                 </div>
                 <div className="flex min-w-0 items-center justify-end gap-2">
                   {loadingConversation ? (
