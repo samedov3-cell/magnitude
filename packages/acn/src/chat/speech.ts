@@ -80,8 +80,8 @@ export class Transcriber {
     }
   }
 
-  transcribe(audio: Uint8Array, hint?: string): Promise<SpeechAnswer> {
-    const run = () => this.run(audio, hint)
+  transcribe(audio: Uint8Array, hint?: string, draft?: boolean): Promise<SpeechAnswer> {
+    const run = () => this.run(audio, hint, draft)
     const answer = this.queue.then(run, run)
     this.queue = answer.then(() => undefined, () => undefined)
     return answer
@@ -103,7 +103,7 @@ export class Transcriber {
     this.stop(new SpeechError("Speech worker was closed."))
   }
 
-  private async run(audio: Uint8Array, hint?: string): Promise<SpeechAnswer> {
+  private async run(audio: Uint8Array, hint?: string, draft?: boolean): Promise<SpeechAnswer> {
     const command = await this.command()
     if (command === undefined || command.length === 0) {
       throw new SpeechError("Speech recognition is not configured.")
@@ -113,7 +113,7 @@ export class Transcriber {
       const file = join(dir, "audio")
       await writeFile(file, audio)
       const child = this.child ?? (await this.start(command))
-      return await this.ask(child, file, hint)
+      return await this.ask(child, file, hint, draft)
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
@@ -167,7 +167,7 @@ export class Transcriber {
     })
   }
 
-  private ask(child: ChildProcessWithoutNullStreams, path: string, hint?: string): Promise<SpeechAnswer> {
+  private ask(child: ChildProcessWithoutNullStreams, path: string, hint?: string, draft?: boolean): Promise<SpeechAnswer> {
     return new Promise<SpeechAnswer>((resolve, reject) => {
       const id = ++this.nextId
       const timer = setTimeout(() => {
@@ -177,6 +177,7 @@ export class Transcriber {
       this.waiting = { id, resolve, reject, timer }
       const request: Record<string, unknown> = { id, path }
       if (hint !== undefined) request.hint = hint
+      if (draft === true) request.draft = true
       try {
         child.stdin.write(`${JSON.stringify(request)}\n`)
       } catch {

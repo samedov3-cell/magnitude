@@ -27,12 +27,14 @@ export const installSpeechRoutes = (router: HttpLayerRouter.HttpRouter, remote: 
     yield* router.add("POST", "/speech", guarded((request) => Effect.gen(function* () {
       const asked = new URL(request.url, "http://localhost").searchParams.get("hint")
       const hint = asked !== null && asked.trim() !== "" ? asked : undefined
+      const draftParam = new URL(request.url, "http://localhost").searchParams.get("draft")
+      const draft = draftParam === "1" ? true : undefined
       const buffer = yield* request.arrayBuffer
       if (buffer.byteLength === 0) return HttpServerResponse.empty({ status: 400 })
       if (buffer.byteLength > MAX_AUDIO_BYTES) return HttpServerResponse.empty({ status: 413 })
       return yield* Effect.match(
         Effect.tryPromise({
-          try: () => transcriber.transcribe(new Uint8Array(buffer), hint),
+          try: () => transcriber.transcribe(new Uint8Array(buffer), hint, draft),
           catch: (error) => error instanceof SpeechError ? error.message : "Speech recognition failed."
         }),
         {

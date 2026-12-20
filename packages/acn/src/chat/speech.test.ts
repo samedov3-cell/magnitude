@@ -25,7 +25,8 @@ const WORKER = [
   '  if (hint === "die") { process.exit(1); return }',
   '  if (hint === "hang") return',
   '  const text = typeof hint === "string" && hint !== "" ? hint : "привет мир"',
-  '  process.stdout.write(JSON.stringify({ id, text, language: "ru" }) + "\\n")',
+  '  const draftTag = request.draft === true ? "[draft]" : ""',
+  '  process.stdout.write(JSON.stringify({ id, text: draftTag + text, language: "ru" }) + "\\n")',
   "})"
 ].join("\n")
 
@@ -170,5 +171,15 @@ describe("speech", () => {
     } finally {
       await rm(empty, { recursive: true, force: true })
     }
+  }, 10000)
+
+  it("passes draft: true to the recognizer when draft is true", async () => {
+    const answer = await worker().transcribe(new Uint8Array([1]), undefined, true)
+    expect(answer.text).toBe("[draft]привет мир")
+  }, 10000)
+
+  it("does not include draft field when draft is not passed", async () => {
+    const answer = await worker().transcribe(new Uint8Array([1]))
+    expect(answer.text).toBe("привет мир")
   }, 10000)
 })
