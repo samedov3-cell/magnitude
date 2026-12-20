@@ -4,6 +4,8 @@ import { ChatServiceLive } from "./chat/service"
 import { ChatProjectsStore } from "./chat/engine"
 import { chatProjectsIn } from "./chat/project-store"
 import { installChatProjectRoutes } from "./chat/project-routes"
+import { Transcriber, readSpeechCommand } from "./chat/speech"
+import { installSpeechRoutes } from "./chat/speech-routes"
 import { ChatModelDefaultsStoreLive } from "./chat/model-defaults"
 import {
   BunHttpServer,
@@ -1102,7 +1104,10 @@ export const launchAcnServer = (options: AcnServerOptions, owner: AcnOwnerContro
       const usage = Context.get(applicationContext, ServingUsage)
       const activity = Context.get(applicationContext, InferenceActivity)
       yield* installAcnPublicRoutes(router, lifecycle, icn, remote, makeUsageFetch(icn.origin, usage), usage, activity)
+      const transcriber = new Transcriber(() => readSpeechCommand(dataDir))
+      yield* Effect.addFinalizer(() => Effect.sync(() => transcriber.close()))
       yield* installChatProjectRoutes(router, remote, chatProjectsIn(dataDir))
+      yield* installSpeechRoutes(router, remote, transcriber)
       const hardware = yield* Context.get(applicationContext, IcnHardware).get.pipe(
         Effect.map(({ state }) => Option.some(state)),
         Effect.catchAll(() => Effect.succeed(Option.none())),
