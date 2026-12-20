@@ -19,6 +19,7 @@ import { OnboardingStarting } from "./components/models/onboarding"
 import { onboardingCompletedHere } from "./components/models/onboarding-record"
 import { ErrorBoundary } from "./components/error-boundary"
 import { ErrorNotice } from "./components/error-notice"
+import { setServiceOrigin } from "./lib/service-origin"
 import { RemoteAccessProvider, SignIn } from "./remote-access"
 
 export interface ApplicationEntry<E> {
@@ -72,6 +73,7 @@ export const renderApplication = <E,>(entry: ApplicationEntry<E>) => {
     initializeAppearance(Either.isRight(appearance) ? appearance.right : "system")
     renderWithBoundary(<BootShell platform={platform} />)
     const origin = yield* entry.origin
+    setServiceOrigin(origin)
     // A browser on another device signs in before it connects. If the service can't be reached yet,
     // the app shows that, and asks for the key once the service answers again.
     const status = entry.canSignIn ? yield* readRemoteAccess(origin).pipe(Effect.provide(FetchHttpClient.layer), Effect.option) : Option.none()

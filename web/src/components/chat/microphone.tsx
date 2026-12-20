@@ -3,6 +3,7 @@ import { CircleNotchIcon, MicrophoneIcon, StopIcon } from '@phosphor-icons/react
 import { Button } from '../ui/button'
 import { serviceHeaders } from './projects'
 import { DictationSession, type RecorderLike } from './dictation-session'
+import { serviceUrl } from '../../lib/service-origin'
 
 /** The longest a single dictation may run before it is sent on its own. */
 const MAX_RECORDING_MS = 300_000
@@ -105,7 +106,7 @@ export function MicrophoneButton({
 
   const recognize = useCallback(async (audio: Blob, draft: boolean): Promise<string> => {
     const response = await fetch(
-      '/speech?hint=' + encodeURIComponent(hintRef.current) + (draft ? '&draft=1' : ''),
+      serviceUrl('/speech?hint=' + encodeURIComponent(hintRef.current) + (draft ? '&draft=1' : '')),
       {
         method: 'POST',
         headers: { ...(await serviceHeaders()), 'content-type': audio.type },
@@ -193,7 +194,7 @@ export function MicrophoneButton({
       }, 150)
       void (async () => {
         try {
-          await fetch('/speech/warm', { method: 'POST', headers: await serviceHeaders() })
+          await fetch(serviceUrl('/speech/warm'), { method: 'POST', headers: await serviceHeaders() })
         } catch {
           // Warming is best effort: the next request will report any real failure.
         }
@@ -222,7 +223,7 @@ export function MicrophoneButton({
     mounted.current = true
     void (async () => {
       try {
-        const response = await fetch('/speech', { headers: await serviceHeaders() })
+        const response = await fetch(serviceUrl('/speech'), { headers: await serviceHeaders() })
         const body = response.ok ? ((await response.json().catch(() => undefined)) as { available?: boolean } | undefined) : undefined
         if (
           mounted.current &&

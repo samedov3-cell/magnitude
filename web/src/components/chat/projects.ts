@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
+import { serviceUrl } from '../../lib/service-origin'
 
 export type Project = { readonly id: string; readonly name: string; readonly path: string }
 
@@ -123,7 +124,7 @@ function newId(): string {
 
 /** The service's identity, which its project routes ask for; the app reads it from the service itself. */
 export const serviceHeaders = async (): Promise<Record<string, string>> => {
-  const health = (await (await fetch('/health')).json()) as { readonly id?: string }
+  const health = (await (await fetch(serviceUrl('/health'))).json()) as { readonly id?: string }
   return { 'content-type': 'application/json', 'x-magnitude-acn-id': health.id ?? '' }
 }
 
@@ -131,7 +132,7 @@ export const serviceHeaders = async (): Promise<Record<string, string>> => {
 async function syncProjects(): Promise<void> {
   try {
     const body = JSON.stringify({ projects: getProjects(), chats: getChatProjects() })
-    await fetch('/projects', { method: 'PUT', headers: await serviceHeaders(), body })
+    await fetch(serviceUrl('/projects'), { method: 'PUT', headers: await serviceHeaders(), body })
   } catch {
     // The service is starting or stopped: the next change, or the next message, tells it again.
   }
@@ -140,7 +141,7 @@ async function syncProjects(): Promise<void> {
 /** Answers a change the model asks to make; false when it no longer waits for an answer. */
 export async function answerProjectEdit(id: string, allow: boolean): Promise<boolean> {
   try {
-    const response = await fetch('/projects/edits', { method: 'POST', headers: await serviceHeaders(), body: JSON.stringify({ id, allow }) })
+    const response = await fetch(serviceUrl('/projects/edits'), { method: 'POST', headers: await serviceHeaders(), body: JSON.stringify({ id, allow }) })
     return response.ok
   } catch {
     return false
